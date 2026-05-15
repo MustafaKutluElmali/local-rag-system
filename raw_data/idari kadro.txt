@@ -1,0 +1,47 @@
+İdari Kadro
+Halit DEMİR
+Fakülte Sekreteri
+
+Kağan Doğan SELÇİN
+Tekniker
+
+Dahili: -
+
+Barış KARATAY
+Tahakkuk, Satın Alma.
+
+Dahili:43118
+
+Meryem ÇAKIR
+Personel İşleri.
+
+Dahili: 43123
+
+Emine Köse
+Özel Kalem, Bölüm Sekreteri
+
+Dahili:43000
+
+Hüseyin OK
+Taşınır Kontrol, Böl.Sekreterliği.
+
+Dahili: 43121
+
+Oktay ERSÜ
+Sürekli İşçi
+
+Dahili: -
+
+Salim YALÇIN
+Sürekli İşçi
+
+Dahili: -
+
+Melek YILMAZ
+Sürekli İşçi.
+
+Dahili: 43127
+
+Murat DEMİR
+Sürekli İşçi
+

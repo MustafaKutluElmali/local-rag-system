@@ -1,0 +1,8 @@
+# RAG Chatbot - Gerekli Kütüphaneler
+# Kurulum: pip install -r requirements.txt
+
+faiss-cpu
+sentence-transformers
+pymupdf4llm
+numpy
+rank-bm25
