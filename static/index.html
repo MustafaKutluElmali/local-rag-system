@@ -341,7 +341,7 @@
             <span class="text-xs font-medium text-indigo-300">${escapeHtml(src.source)}</span>
             <div class="flex gap-2 text-xs text-gray-500">
               <span>Sayfa ${src.page}</span>
-              <span class="text-indigo-500 font-medium">${Math.round(src.score * 100)}%</span>
+              <span class="${src.score >= 0.7 ? 'text-green-400' : src.score >= 0.5 ? 'text-yellow-400' : 'text-gray-500'} font-medium">%${Math.round(src.score * 100)}</span>
             </div>
           </div>
           <p class="text-xs text-gray-500 leading-relaxed truncate">${escapeHtml(src.preview)}...</p>`;

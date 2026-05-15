@@ -11,6 +11,7 @@ Hız optimizasyonları:
 
 import re
 import hashlib
+import math
 import numpy as np
 
 # ── Ayarlar ──────────────────────────────────────────────────────────────────
@@ -88,7 +89,9 @@ def rerank(
         return []
 
     pairs  = [(question, chunks_meta[idx]["text"]) for idx, _ in candidates]
-    scores = reranker.predict(pairs)
+    raw    = reranker.predict(pairs)
+    # Sigmoid → raw logit'i [0,1]'e dönüştür
+    scores = [1 / (1 + math.exp(-float(s))) for s in raw]
 
     ranked = sorted(
         zip([i for i, _ in candidates], scores),
