@@ -50,6 +50,15 @@ def extract_pages(pdf_path: str) -> list[dict]:
     return pages
 
 
+def extract_txt(txt_path: str) -> list[dict]:
+    """Düz metin dosyasını tek sayfa olarak döndürür."""
+    with open(txt_path, encoding="utf-8", errors="ignore") as f:
+        text = f.read()
+    if text.strip():
+        return [{"page": 1, "text": text}]
+    return []
+
+
 def clean(text: str) -> str:
     text = re.sub(r'\n{3,}', '\n\n', text)   # 3+ boş satırı 2'ye indir
     text = re.sub(r'[ \t]+', ' ', text)       # yatay boşlukları temizle
@@ -135,12 +144,15 @@ def build_index():
         return
 
     pdf_files = list(Path(RAW_DATA_DIR).glob("*.pdf"))
-    if not pdf_files:
-        print(f"Hata: '{RAW_DATA_DIR}' içinde PDF bulunamadı!")
+    txt_files = list(Path(RAW_DATA_DIR).glob("*.txt"))
+    all_files = pdf_files + txt_files
+
+    if not all_files:
+        print(f"Hata: '{RAW_DATA_DIR}' içinde PDF/TXT bulunamadı!")
         return
 
-    print(f"\nBulunan PDF'ler ({len(pdf_files)} adet):")
-    for f in pdf_files:
+    print(f"\nBulunan dosyalar ({len(pdf_files)} PDF, {len(txt_files)} TXT):")
+    for f in all_files:
         print(f"  - {f.name}")
 
     # Model yükle
@@ -148,12 +160,13 @@ def build_index():
     model = SentenceTransformer(MODEL_NAME)
     print("✓")
 
-    # PDF → chunk + metadata
+    # Dosyalar → chunk + metadata
     all_chunks_meta = []
-    for pdf_path in pdf_files:
-        print(f"\n  İşleniyor: {pdf_path.name}")
+    for file_path in all_files:
+        print(f"\n  İşleniyor: {file_path.name}")
         try:
-            pages = extract_pages(str(pdf_path))
+            is_pdf = file_path.suffix.lower() == ".pdf"
+            pages  = extract_pages(str(file_path)) if is_pdf else extract_txt(str(file_path))
             file_chunk_idx = 0
             for page_data in pages:
                 cleaned = clean(page_data["text"])
@@ -163,7 +176,7 @@ def build_index():
                         continue
                     all_chunks_meta.append({
                         "text": chunk,
-                        "source": pdf_path.name,
+                        "source": file_path.name,
                         "page": page_data["page"],
                         "chunk_idx": file_chunk_idx,
                     })

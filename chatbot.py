@@ -1,12 +1,10 @@
 """
-chatbot.py  v2
+chatbot.py  v3
 --------------
 Yenilikler:
-  - Hibrit retrieval: BM25 (0.4) + Semantic (0.6)
-  - Cross-encoder reranker
-  - Dynamic top-k (skora göre)
-  - Normalize edilmiş cosine similarity
-  - Metadata gösterimi (kaynak, sayfa)
+  - retriever.py'dan ortak pipeline import
+  - Cache desteği (aynı sorular ânında yanıtlanır)
+  - Hız optimize edilmiş parametreler
 
 Kullanım:
     python chatbot.py
@@ -17,31 +15,20 @@ import pickle
 import time
 import json
 import urllib.request
-import numpy as np
 import faiss
 from sentence_transformers import SentenceTransformer, CrossEncoder
-from rank_bm25 import BM25Okapi
-import re
 
+from retriever import retrieve, cache_get, cache_set
 
-# ── Ayarlar ──────────────────────────────────────────────────────────────────
+# ── Ayarlar ────────────────────────────────────────────────────────────────────────────────
 INDEX_FILE      = "faiss_index.bin"
 CHUNKS_FILE     = "chunks.pkl"
 BM25_FILE       = "bm25_index.pkl"
 EMBED_MODEL     = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 RERANKER_MODEL  = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 OLLAMA_URL      = "http://localhost:11434/api/generate"
-OLLAMA_MODEL    = "mistral"
-
-# Retrieval
-SEMANTIC_WEIGHT = 0.6
-BM25_WEIGHT     = 0.4
-INITIAL_K       = 20      # Hibrit için kaç aday alınsın
-DYNAMIC_THRESH  = 0.25    # Reranker skoru bu değerin altındakiler elenir
-MAX_K           = 7       # En fazla kaç chunk LLM'e gönderilsin
-MIN_K           = 2       # En az kaç chunk (eşik altında bile)
-MAX_CONTEXT_LEN = 3500
-# ─────────────────────────────────────────────────────────────────────────────
+OLLAMA_MODEL    = os.environ.get("OLLAMA_MODEL", "mistral")
+# ────────────────────────────────────────────────────────────────────────────────
 
 
 def check_ollama():
@@ -59,10 +46,6 @@ def list_ollama_models():
         return [m["name"] for m in data.get("models", [])]
     except Exception:
         return []
-
-
-def tokenize(text: str) -> list[str]:
-    return re.findall(r'\b\w+\b', text.lower())
 
 
 def load_resources():
@@ -111,95 +94,6 @@ def load_resources():
     return index, chunks_meta, embed_model, reranker, bm25
 
 
-def hybrid_retrieve(question, index, chunks_meta, embed_model, bm25, initial_k):
-    """BM25 + Semantic hibrit retrieval. Normalize edilmiş skorları birleştirir."""
-    n = len(chunks_meta)
-    k = min(initial_k, n)
-
-    # 1. Semantic skorlar (cosine, normalize edilmiş index)
-    q_vec = embed_model.encode(
-        [question], normalize_embeddings=True, convert_to_numpy=True
-    ).astype("float32")
-    sem_scores_raw, sem_indices = index.search(q_vec, k)
-    sem_scores_raw = sem_scores_raw[0]
-    sem_indices = sem_indices[0]
-
-    # Semantic skoru [0,1]'e normalize et
-    s_min, s_max = sem_scores_raw.min(), sem_scores_raw.max()
-    if s_max > s_min:
-        sem_norm = (sem_scores_raw - s_min) / (s_max - s_min)
-    else:
-        sem_norm = np.ones_like(sem_scores_raw)
-
-    # 2. BM25 skorlar
-    q_tokens = tokenize(question)
-    bm25_scores_all = bm25.get_scores(q_tokens)
-
-    # BM25 skoru [0,1]'e normalize et
-    b_min, b_max = bm25_scores_all.min(), bm25_scores_all.max()
-    if b_max > b_min:
-        bm25_norm_all = (bm25_scores_all - b_min) / (b_max - b_min)
-    else:
-        bm25_norm_all = np.zeros_like(bm25_scores_all)
-
-    # 3. Hibrit skor: sadece semantic'in bulduğu adaylar üzerinden
-    candidates = {}
-    for rank, idx in enumerate(sem_indices):
-        if idx < 0 or idx >= n:
-            continue
-        hybrid = SEMANTIC_WEIGHT * sem_norm[rank] + BM25_WEIGHT * bm25_norm_all[idx]
-        candidates[idx] = hybrid
-
-    # Sırala
-    sorted_cands = sorted(candidates.items(), key=lambda x: x[1], reverse=True)
-    return sorted_cands   # [(chunk_idx, hybrid_score), ...]
-
-
-def rerank(question, candidates, chunks_meta, reranker):
-    """Cross-encoder ile yeniden sırala, dynamic threshold uygula."""
-    if not candidates:
-        return []
-
-    pairs = [(question, chunks_meta[idx]["text"]) for idx, _ in candidates]
-    scores = reranker.predict(pairs)
-
-    # Skor + index birleştir
-    ranked = sorted(
-        zip([idx for idx, _ in candidates], scores),
-        key=lambda x: x[1], reverse=True
-    )
-
-    # Dynamic threshold
-    filtered = [(idx, sc) for idx, sc in ranked if sc > DYNAMIC_THRESH]
-
-    # Min/Max sınırı uygula
-    if len(filtered) < MIN_K:
-        filtered = ranked[:MIN_K]
-    if len(filtered) > MAX_K:
-        filtered = filtered[:MAX_K]
-
-    return filtered   # [(chunk_idx, reranker_score), ...]
-
-
-def build_context(selected, chunks_meta, max_len):
-    """Seçili chunk'ları sayfa sırasına göre dizip context oluştur."""
-    # Sayfa sırasına göre sırala
-    ordered = sorted(selected, key=lambda x: (
-        chunks_meta[x[0]]["source"],
-        chunks_meta[x[0]]["page"],
-        chunks_meta[x[0]]["chunk_idx"]
-    ))
-
-    parts = []
-    for idx, score in ordered:
-        cm = chunks_meta[idx]
-        header = f"[{cm['source']} | Sayfa {cm['page']}]"
-        parts.append(f"{header}\n{cm['text']}")
-
-    context = "\n\n---\n\n".join(parts)
-    return context[:max_len]
-
-
 def ask_ollama(question, context):
     prompt = f"""Aşağıdaki belge parçalarına dayanarak soruyu yanıtla.
 Yanıtı Türkçe ver. Eğer cevap belgelerde yoksa "Bu bilgi belgelerde bulunamadı." de.
@@ -231,7 +125,7 @@ Kısa, net ve doğrudan cevap ver.
 
 def chat_loop(index, chunks_meta, embed_model, reranker, bm25):
     print("\n" + "=" * 60)
-    print(f"  RAG Chatbot v2  |  Model: {OLLAMA_MODEL}")
+    print(f"  RAG Chatbot v3  |  Model: {OLLAMA_MODEL}")
     print("  Çıkmak için 'q' yazın")
     print("=" * 60)
 
@@ -246,18 +140,19 @@ def chat_loop(index, chunks_meta, embed_model, reranker, bm25):
 
         t0 = time.time()
 
-        # Adım 1: Hibrit retrieval
-        candidates = hybrid_retrieve(
-            question, index, chunks_meta, embed_model, bm25, INITIAL_K
+        # Cache kontrol
+        cached = cache_get(question)
+        if cached:
+            print(f"\nCevap : {cached['answer']}")
+            print(f"\nSüre  : <0.1s  |  (cache)")
+            continue
+
+        # Retrieval pipeline (retriever.py)
+        context, sources = retrieve(
+            question, index, chunks_meta, embed_model, reranker, bm25
         )
 
-        # Adım 2: Reranker
-        selected = rerank(question, candidates, chunks_meta, reranker)
-
-        # Adım 3: Context
-        context = build_context(selected, chunks_meta, MAX_CONTEXT_LEN)
-
-        # Adım 4: LLM
+        # LLM
         print("Düşünüyor...", end=" ", flush=True)
         try:
             answer = ask_ollama(question, context)
@@ -266,24 +161,24 @@ def chat_loop(index, chunks_meta, embed_model, reranker, bm25):
         print()
 
         elapsed = time.time() - t0
+        cache_set(question, {"answer": answer, "sources": sources})
 
         print(f"\nCevap : {answer}")
-        print(f"\nSüre  : {elapsed:.1f}s  |  Kullanılan chunk: {len(selected)}")
+        print(f"\nSüre  : {elapsed:.1f}s  |  Kullanılan chunk: {len(sources)}")
 
         show_src = input("\nKaynak bölümleri göster? (e/h): ").strip().lower()
         if show_src == "e":
-            print("\n── Kullanılan Kaynaklar ──────────────────────────────")
-            for idx, score in selected:
-                cm = chunks_meta[idx]
-                preview = cm["text"][:220].replace("\n", " ")
-                print(f"\n  [{cm['source']} | Sayfa {cm['page']}]  (skor: {score:.2f})")
+            print("\n── Kullanılan Kaynaklar ────────────────────────")
+            for src in sources:
+                preview = src["preview"].replace("\n", " ")
+                print(f"\n  [{src['source']} | Sayfa {src['page']}]  (skor: {src['score']:.2f})")
                 print(f"  {preview}...")
             print("\n" + "─" * 54)
 
 
 def main():
     print("=" * 60)
-    print("  RAG Chatbot v2 Başlatılıyor")
+    print("  RAG Chatbot v3 Başlatılıyor")
     print("=" * 60)
     resources = load_resources()
     chat_loop(*resources)

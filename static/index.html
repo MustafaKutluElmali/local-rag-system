@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EBÜ RAG Asistan</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { --accent: #6366f1; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; }
+
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #1e1e2e; }
+    ::-webkit-scrollbar-thumb { background: #444; border-radius: 4px; }
+
+    /* Typing cursor */
+    .cursor::after {
+      content: '▋';
+      animation: blink 0.7s step-end infinite;
+      color: #6366f1;
+    }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+
+    /* Message bubbles */
+    .bubble-user {
+      background: #6366f1;
+      color: #fff;
+      border-radius: 18px 18px 4px 18px;
+    }
+    .bubble-bot {
+      background: #1e1e2e;
+      color: #e2e8f0;
+      border-radius: 18px 18px 18px 4px;
+      border: 1px solid #2e2e4e;
+    }
+
+    /* Source card */
+    .src-card {
+      background: #16162a;
+      border: 1px solid #2e2e4e;
+      border-radius: 10px;
+      transition: border-color .2s;
+    }
+    .src-card:hover { border-color: #6366f1; }
+
+    /* Buttons */
+    .btn-primary {
+      background: #6366f1;
+      color: #fff;
+      border-radius: 10px;
+      padding: 8px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      transition: background .2s, transform .1s;
+      border: none;
+      cursor: pointer;
+    }
+    .btn-primary:hover { background: #4f52d6; }
+    .btn-primary:active { transform: scale(0.97); }
+    .btn-primary:disabled { background: #3a3a5c; cursor: not-allowed; }
+
+    .btn-secondary {
+      background: #1e1e2e;
+      color: #a0aec0;
+      border: 1px solid #2e2e4e;
+      border-radius: 10px;
+      padding: 7px 16px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all .2s;
+    }
+    .btn-secondary:hover { border-color: #6366f1; color: #e2e8f0; }
+    .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Status dot */
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot-green { background: #22c55e; box-shadow: 0 0 6px #22c55e88; }
+    .dot-red   { background: #ef4444; }
+    .dot-yellow{ background: #eab308; animation: pulse-y 1.2s ease-in-out infinite; }
+    @keyframes pulse-y { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+    /* Input focus */
+    #input:focus { outline: none; border-color: #6366f1; box-shadow: 0 0 0 2px #6366f133; }
+
+    /* Toast */
+    #toast {
+      position: fixed; bottom: 24px; right: 24px;
+      background: #1e1e2e; border: 1px solid #2e2e4e;
+      color: #e2e8f0; padding: 10px 20px;
+      border-radius: 10px; font-size: 13px;
+      opacity: 0; transition: opacity .3s;
+      pointer-events: none; z-index: 999;
+    }
+    #toast.show { opacity: 1; }
+
+    /* Responsive */
+    #chat-area { scroll-behavior: smooth; }
+  </style>
+</head>
+<body class="bg-gray-950 text-gray-100 h-screen flex flex-col overflow-hidden">
+
+  <!-- ── Header ──────────────────────────────────────────── -->
+  <header class="flex items-center justify-between px-5 py-3 border-b border-gray-800 bg-gray-950 z-10 shrink-0">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center text-white font-bold text-lg select-none">E</div>
+      <div>
+        <p class="font-semibold text-sm leading-tight">EBÜ RAG Asistan</p>
+        <p class="text-xs text-gray-500">Erzincan Binali Yıldırım Üniversitesi</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <!-- Durum göstergesi -->
+      <div id="status-badge" class="flex items-center gap-2 text-xs text-gray-400 bg-gray-900 border border-gray-800 px-3 py-1.5 rounded-full">
+        <span class="dot dot-yellow" id="status-dot"></span>
+        <span id="status-text">Yükleniyor...</span>
+        <span id="chunk-count" class="text-gray-600"></span>
+      </div>
+      <!-- Scrape -->
+      <button id="btn-scrape" class="btn-secondary" onclick="triggerScrape()">
+        🌐 Scrape
+      </button>
+      <!-- Reindex -->
+      <button id="btn-reindex" class="btn-secondary" onclick="triggerReindex()">
+        🔄 Reindex
+      </button>
+    </div>
+  </header>
+
+  <!-- ── Chat Area ─────────────────────────────────────────── -->
+  <main id="chat-area" class="flex-1 overflow-y-auto px-4 py-6 space-y-5">
+
+    <!-- Karşılama kartı -->
+    <div id="welcome" class="max-w-2xl mx-auto text-center py-8">
+      <div class="w-16 h-16 rounded-2xl bg-indigo-600 flex items-center justify-center text-3xl mx-auto mb-4">🎓</div>
+      <h2 class="text-xl font-semibold mb-2">Merhaba! Size nasıl yardımcı olabilirim?</h2>
+      <p class="text-gray-400 text-sm mb-6">Üniversite yönergeleri, sınavlar, staj, burs ve daha fazlası hakkında soru sorabilirsiniz.</p>
+      <!-- Örnek sorular -->
+      <div class="grid grid-cols-2 gap-2 max-w-lg mx-auto">
+        <button class="suggestion-btn text-left text-xs bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 hover:border-indigo-500 transition-colors"
+          onclick="sendSuggestion(this)">Mazeret sınavı başvurusu nasıl yapılır?</button>
+        <button class="suggestion-btn text-left text-xs bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 hover:border-indigo-500 transition-colors"
+          onclick="sendSuggestion(this)">Çift anadal başvuru şartları nelerdir?</button>
+        <button class="suggestion-btn text-left text-xs bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 hover:border-indigo-500 transition-colors"
+          onclick="sendSuggestion(this)">Erasmus başvurusu için gerekli belgeler?</button>
+        <button class="suggestion-btn text-left text-xs bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 hover:border-indigo-500 transition-colors"
+          onclick="sendSuggestion(this)">Yatay geçiş şartları ve tarihleri?</button>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- ── Input Bar ──────────────────────────────────────────── -->
+  <footer class="px-4 py-4 border-t border-gray-800 bg-gray-950 shrink-0">
+    <div class="max-w-3xl mx-auto flex gap-2">
+      <input
+        id="input"
+        type="text"
+        placeholder="Sorunuzu yazın..."
+        class="flex-1 bg-gray-900 border border-gray-700 rounded-xl px-4 py-3 text-sm text-gray-100 placeholder-gray-600 transition-all"
+        onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); sendMessage(); }"
+      />
+      <button id="send-btn" class="btn-primary px-5" onclick="sendMessage()">
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      </button>
+    </div>
+    <p class="text-center text-xs text-gray-700 mt-2">Yanıtlar PDF belgelerine dayanmaktadır. Kritik konularda resmi kaynakları doğrulayın.</p>
+  </footer>
+
+  <!-- Toast -->
+  <div id="toast"></div>
+
+  <script>
+    const chatArea  = document.getElementById('chat-area');
+    const inputEl   = document.getElementById('input');
+    const sendBtn   = document.getElementById('send-btn');
+    let   isStreaming = false;
+
+    // ── Durum kontrolü ───────────────────────────────────────
+    async function checkStatus() {
+      try {
+        const r = await fetch('/status');
+        const d = await r.json();
+        const dot  = document.getElementById('status-dot');
+        const txt  = document.getElementById('status-text');
+        const cnt  = document.getElementById('chunk-count');
+
+        if (d.ollama) {
+          dot.className = 'dot dot-green';
+          txt.textContent = d.model;
+        } else {
+          dot.className = 'dot dot-red';
+          txt.textContent = 'Ollama kapalı';
+        }
+        cnt.textContent = `· ${d.chunks} chunk`;
+      } catch {
+        document.getElementById('status-dot').className = 'dot dot-red';
+        document.getElementById('status-text').textContent = 'Bağlanamadı';
+      }
+    }
+    checkStatus();
+    setInterval(checkStatus, 30000);
+
+    // ── Mesaj gönder ──────────────────────────────────────────
+    function sendSuggestion(btn) {
+      inputEl.value = btn.textContent.trim();
+      sendMessage();
+    }
+
+    async function sendMessage() {
+      const q = inputEl.value.trim();
+      if (!q || isStreaming) return;
+
+      // Karşılama kartını gizle
+      const welcome = document.getElementById('welcome');
+      if (welcome) welcome.remove();
+
+      appendUserMessage(q);
+      inputEl.value = '';
+      isStreaming = true;
+      sendBtn.disabled = true;
+      inputEl.disabled = true;
+
+      const botDiv = appendBotMessage('');
+      const textEl = botDiv.querySelector('.msg-text');
+      textEl.classList.add('cursor');
+
+      const t0 = Date.now();
+      let fullText = '';
+
+      try {
+        const resp = await fetch('/chat', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({question: q})
+        });
+
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+        const reader  = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const {value, done} = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, {stream: true});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();   // incomplete line
+
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            try {
+              const data = JSON.parse(line.slice(6));
+
+              if (data.token) {
+                fullText += data.token;
+                textEl.textContent = fullText;
+                chatArea.scrollTop = chatArea.scrollHeight;
+              }
+
+              if (data.sources && data.sources.length > 0) {
+                renderSources(botDiv, data.sources);
+              }
+
+              if (data.done && !data.token) {
+                // final done event
+              }
+            } catch {}
+          }
+        }
+      } catch (e) {
+        textEl.textContent = `Hata: ${e.message}`;
+      }
+
+      textEl.classList.remove('cursor');
+      const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+      const timeEl = botDiv.querySelector('.msg-time');
+      if (timeEl) timeEl.textContent = `${elapsed}s`;
+
+      isStreaming = false;
+      sendBtn.disabled = false;
+      inputEl.disabled = false;
+      inputEl.focus();
+      chatArea.scrollTop = chatArea.scrollHeight;
+    }
+
+    // ── DOM helpers ───────────────────────────────────────────
+    function appendUserMessage(text) {
+      const d = document.createElement('div');
+      d.className = 'flex justify-end max-w-3xl mx-auto';
+      d.innerHTML = `
+        <div class="bubble-user px-4 py-3 text-sm max-w-[75%] leading-relaxed">
+          ${escapeHtml(text)}
+        </div>`;
+      chatArea.appendChild(d);
+      chatArea.scrollTop = chatArea.scrollHeight;
+      return d;
+    }
+
+    function appendBotMessage(text) {
+      const d = document.createElement('div');
+      d.className = 'flex gap-3 max-w-3xl mx-auto';
+      d.innerHTML = `
+        <div class="w-8 h-8 rounded-xl bg-indigo-700 flex items-center justify-center text-white text-sm font-bold shrink-0 mt-1">E</div>
+        <div class="flex-1">
+          <div class="bubble-bot px-4 py-3 text-sm leading-relaxed">
+            <p class="msg-text whitespace-pre-wrap"></p>
+          </div>
+          <div class="flex items-center gap-3 mt-1.5 px-1">
+            <span class="msg-time text-xs text-gray-600"></span>
+          </div>
+          <div class="sources-container mt-2"></div>
+        </div>`;
+      chatArea.appendChild(d);
+      chatArea.scrollTop = chatArea.scrollHeight;
+      return d;
+    }
+
+    function renderSources(botDiv, sources) {
+      const container = botDiv.querySelector('.sources-container');
+      if (!container || container.childElementCount > 0) return;
+
+      const toggle = document.createElement('button');
+      toggle.className = 'text-xs text-indigo-400 hover:text-indigo-300 transition-colors mb-2';
+      toggle.textContent = `📎 ${sources.length} kaynak göster`;
+      let open = false;
+
+      const cards = document.createElement('div');
+      cards.className = 'space-y-2 hidden';
+
+      sources.forEach(src => {
+        const c = document.createElement('div');
+        c.className = 'src-card px-3 py-2';
+        c.innerHTML = `
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-xs font-medium text-indigo-300">${escapeHtml(src.source)}</span>
+            <div class="flex gap-2 text-xs text-gray-500">
+              <span>Sayfa ${src.page}</span>
+              <span class="text-indigo-500 font-medium">${Math.round(src.score * 100)}%</span>
+            </div>
+          </div>
+          <p class="text-xs text-gray-500 leading-relaxed truncate">${escapeHtml(src.preview)}...</p>`;
+        cards.appendChild(c);
+      });
+
+      toggle.addEventListener('click', () => {
+        open = !open;
+        cards.classList.toggle('hidden', !open);
+        toggle.textContent = open
+          ? `📎 ${sources.length} kaynak gizle`
+          : `📎 ${sources.length} kaynak göster`;
+      });
+
+      container.appendChild(toggle);
+      container.appendChild(cards);
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    // ── Scrape & Reindex ──────────────────────────────────────
+    async function triggerScrape() {
+      const btn = document.getElementById('btn-scrape');
+      btn.disabled = true;
+      btn.textContent = '⏳ Scraping...';
+      try {
+        const r = await fetch('/scrape', {method: 'POST'});
+        const d = await r.json();
+        showToast('🌐 ' + d.message);
+        setTimeout(() => { btn.disabled = false; btn.textContent = '🌐 Scrape'; }, 60000);
+      } catch {
+        showToast('Scraping başlatılamadı');
+        btn.disabled = false; btn.textContent = '🌐 Scrape';
+      }
+    }
+
+    async function triggerReindex() {
+      const btn = document.getElementById('btn-reindex');
+      btn.disabled = true;
+      btn.textContent = '⏳ İndexleniyor...';
+      try {
+        const r = await fetch('/reindex', {method: 'POST'});
+        const d = await r.json();
+        showToast('🔄 ' + d.message);
+        setTimeout(async () => {
+          btn.disabled = false; btn.textContent = '🔄 Reindex';
+          await checkStatus();
+        }, 90000);
+      } catch {
+        showToast('Reindex başlatılamadı');
+        btn.disabled = false; btn.textContent = '🔄 Reindex';
+      }
+    }
+
+    // ── Toast ─────────────────────────────────────────────────
+    let toastTimer;
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.remove('show'), 3500);
+    }
+
+    // Focus input on load
+    inputEl.focus();
+  </script>
+</body>
+</html>
